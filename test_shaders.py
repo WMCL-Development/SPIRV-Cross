@@ -354,6 +354,8 @@ def cross_compile_msl(shader, spirv, opt, iterations, paths):
         msl_args.append('1')
         msl_args.append('any16')
         msl_args.append('2')
+    if '.instance-relative-patch-id.' in shader:
+        msl_args.append('--msl-instance-relative-patch-id')
     if '.raw-tess-in.' in shader:
         msl_args.append('--msl-raw-buffer-tese-input')
     if '.for-tess.' in shader:
@@ -385,6 +387,8 @@ def cross_compile_msl(shader, spirv, opt, iterations, paths):
         msl_args.append('--msl-emulate-depth-clip-enable')
     if '.fixup-clipspace.' in shader:
         msl_args.append('--fixup-clipspace')
+    if '.flip-vert-y.' in shader:
+        msl_args.append('--flip-vert-y')
     if '.lod-as-grad.' in shader:
         msl_args.append('--msl-sample-dref-lod-array-as-grad')
     if '.agx-cube-grad.' in shader:
@@ -455,6 +459,10 @@ def shader_model_hlsl(shader):
         return '-Tcs_5_1'
     elif '.geom' in shader:
         return '-Tgs_5_1'
+    elif '.tesc' in shader:
+        return '-Ths_5_1'
+    elif '.tese' in shader:
+        return '-Tds_5_1'
     elif '.mesh' in shader:
         return '-Tms_6_5'
     elif '.task' in shader:
@@ -611,6 +619,14 @@ def cross_compile_hlsl(shader, spirv, opt, force_no_external_validation, iterati
         hlsl_args.append('--flip-vert-y')
     if '.user-semantic.' in shader:
         hlsl_args.append('--hlsl-user-semantic')
+    if '.domain.' in shader:
+        hlsl_args.append('--hlsl-domain-lower-left')
+    input_control_points = re.search(r'\.icp(\d+)\.', shader)
+    if input_control_points:
+        hlsl_args += ['--hlsl-tess-input-control-points', input_control_points.group(1)]
+    output_vertices = re.search(r'\.ov(\d+)\.', shader)
+    if output_vertices:
+        hlsl_args += ['--set-output-vertices', output_vertices.group(1)]
 
     subprocess.check_call(hlsl_args)
 

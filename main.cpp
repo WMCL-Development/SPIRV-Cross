@@ -664,6 +664,7 @@ struct CLIArguments
 	bool msl_enable_clip_distance_user_varying = true;
 	bool msl_raw_buffer_tese_input = false;
 	bool msl_multi_patch_workgroup = false;
+	bool msl_instance_relative_patch_id = false;
 	bool msl_vertex_for_tessellation = false;
 	uint32_t msl_additional_fixed_sample_mask = 0xffffffff;
 	bool msl_arrayed_subpass_input = false;
@@ -733,6 +734,7 @@ struct CLIArguments
 	SmallVector<Rename> entry_point_rename;
 
 	uint32_t iterations = 1;
+	uint32_t output_vertices = 0;
 	bool cpp = false;
 	string reflect;
 	bool msl = false;
@@ -750,6 +752,8 @@ struct CLIArguments
 	bool hlsl_flatten_matrix_vertex_input_semantics = false;
 	bool hlsl_preserve_structured_buffers = false;
 	bool hlsl_user_semantic = false;
+	bool hlsl_domain_lower_left = false;
+	uint32_t hlsl_tess_input_control_points = 0;
 	HLSLBindingFlags hlsl_binding_flags = 0;
 	bool vulkan_semantics = false;
 	bool flatten_multidimensional_arrays = false;
@@ -860,6 +864,8 @@ static void print_help_hlsl()
 	                "\t[--hlsl-flatten-matrix-vertex-input-semantics]:\n\t\tEmits matrix vertex inputs with input semantics as if they were independent vectors, e.g. TEXCOORD{2,3,4} rather than matrix form TEXCOORD2_{0,1,2}.\n"
 	                "\t[--hlsl-preserve-structured-buffers]:\n\t\tEmit SturucturedBuffer<T> rather than ByteAddressBuffer. Requires UserTypeGOOGLE to be emitted. Intended for DXC roundtrips.\n"
 	                "\t[--hlsl-user-semantic]:\n\t\tUses UserSemantic decoration to generate vertex input and output semantics.\n"
+	                "\t[--hlsl-domain-lower-left]:\n\t\tTessellation: use a lower-left domain origin (OpenGL) instead of upper-left (Vulkan / D3D).\n"
+	                "\t[--hlsl-tess-input-control-points <count>]:\n\t\tTessellation control: control points per input patch (InputPatch<T, N>). Defaults to the output control points.\n"
 	);
 	// clang-format on
 }
@@ -946,6 +952,8 @@ static void print_help_msl()
 	                "\t\tThis allows the use of nested structures and arrays.\n"
 	                "\t\tIn a future version of SPIRV-Cross, this will become the default.\n"
 	                "\t[--msl-multi-patch-workgroup]:\n\t\tUse the new style of tessellation control processing, where multiple patches are processed per workgroup.\n"
+	                "\t[--msl-instance-relative-patch-id]:\n\t\tMake PrimitiveId in tessellation shaders restart at 0 for each instance, as Vulkan requires.\n"
+	                "\t\tThe caller supplies the number of patches per instance in spvIndirectParams[2].\n"
 	                "\t\tThis should increase throughput by ensuring all the GPU's SIMD lanes are occupied, but it is not compatible with the old style.\n"
 	                "\t\tIn addition, this style also passes input variables in buffers directly instead of using vertex attribute processing.\n"
 	                "\t\tIn a future version of SPIRV-Cross, this will become the default.\n"
@@ -1025,6 +1033,8 @@ static void print_help_common()
 	                "\t\tGLSL: Rewrites [0, w] Z range (D3D/Metal/Vulkan) to GL-style [-w, w].\n"
 	                "\t\tHLSL/MSL: Rewrites [-w, w] Z range (GL) to D3D/Metal/Vulkan-style [0, w].\n"
 	                "\t[--flip-vert-y]:\n\t\tInverts gl_Position.y (or equivalent) at the end of a vertex shader. This is equivalent to using negative viewport height.\n"
+	                "\t[--set-output-vertices <count>]:\n\t\tSets ExecutionModeOutputVertices on the entry point. A tessellation evaluation shader usually does not\n"
+	                "\t\tdeclare it, but HLSL and MSL need the patch size of its input (the output control points of the hull shader).\n"
 	                "\t[--mask-stage-output-location <location> <component>]:\n"
 	                "\t\tIf a stage output variable with matching location and component is active, optimize away the variable if applicable.\n"
 	                "\t[--mask-stage-output-builtin <Position|PointSize|ClipDistance|CullDistance>]:\n"
@@ -1292,6 +1302,7 @@ static string compile_iteration(const CLIArguments &args, std::vector<uint32_t> 
 		msl_opts.enable_clip_distance_user_varying = args.msl_enable_clip_distance_user_varying;
 		msl_opts.raw_buffer_tese_input = args.msl_raw_buffer_tese_input;
 		msl_opts.multi_patch_workgroup = args.msl_multi_patch_workgroup;
+		msl_opts.instance_relative_patch_id = args.msl_instance_relative_patch_id;
 		msl_opts.vertex_for_tessellation = args.msl_vertex_for_tessellation;
 		msl_opts.additional_fixed_sample_mask = args.msl_additional_fixed_sample_mask;
 		msl_opts.arrayed_subpass_input = args.msl_arrayed_subpass_input;
@@ -1450,6 +1461,9 @@ static string compile_iteration(const CLIArguments &args, std::vector<uint32_t> 
 		}
 	}
 
+	if (args.output_vertices)
+		compiler->set_execution_mode(ExecutionModeOutputVertices, args.output_vertices);
+
 	if (!args.set_version && !compiler->get_common_options().version)
 	{
 		fprintf(stderr, "Didn't specify GLSL version and SPIR-V did not specify language.\n");
@@ -1528,6 +1542,8 @@ static string compile_iteration(const CLIArguments &args, std::vector<uint32_t> 
 		hlsl_opts.flatten_matrix_vertex_input_semantics = args.hlsl_flatten_matrix_vertex_input_semantics;
 		hlsl_opts.preserve_structured_buffers = args.hlsl_preserve_structured_buffers;
 		hlsl_opts.user_semantic = args.hlsl_user_semantic;
+		hlsl_opts.tess_domain_origin_lower_left = args.hlsl_domain_lower_left;
+		hlsl_opts.tess_input_control_points = args.hlsl_tess_input_control_points;
 		hlsl->set_hlsl_options(hlsl_opts);
 		hlsl->set_resource_binding_flags(args.hlsl_binding_flags);
 		if (args.hlsl_base_vertex_index_explicit_binding)
@@ -1715,6 +1731,7 @@ static int main_inner(int argc, char *argv[])
 	cbs.add("--fixup-clipspace", [&args](CLIParser &) { args.fixup = true; });
 	cbs.add("--flip-vert-y", [&args](CLIParser &) { args.yflip = true; });
 	cbs.add("--iterations", [&args](CLIParser &parser) { args.iterations = parser.next_uint(); });
+	cbs.add("--set-output-vertices", [&args](CLIParser &parser) { args.output_vertices = parser.next_uint(); });
 	cbs.add("--cpp", [&args](CLIParser &) { args.cpp = true; });
 	cbs.add("--reflect", [&args](CLIParser &parser) { args.reflect = parser.next_value_string("json"); });
 	cbs.add("--cpp-interface-name", [&args](CLIParser &parser) { args.cpp_interface_name = parser.next_string(); });
@@ -1764,6 +1781,9 @@ static int main_inner(int argc, char *argv[])
 	        [&args](CLIParser &) { args.hlsl_flatten_matrix_vertex_input_semantics = true; });
 	cbs.add("--hlsl-preserve-structured-buffers", [&args](CLIParser &) { args.hlsl_preserve_structured_buffers = true; });
 	cbs.add("--hlsl-user-semantic", [&args](CLIParser &) { args.hlsl_user_semantic = true; });
+	cbs.add("--hlsl-domain-lower-left", [&args](CLIParser &) { args.hlsl_domain_lower_left = true; });
+	cbs.add("--hlsl-tess-input-control-points",
+	        [&args](CLIParser &parser) { args.hlsl_tess_input_control_points = parser.next_uint(); });
 	cbs.add("--vulkan-semantics", [&args](CLIParser &) { args.vulkan_semantics = true; });
 	cbs.add("-V", [&args](CLIParser &) { args.vulkan_semantics = true; });
 	cbs.add("--flatten-multidimensional-arrays", [&args](CLIParser &) { args.flatten_multidimensional_arrays = true; });
@@ -1915,6 +1935,8 @@ static int main_inner(int argc, char *argv[])
 	});
 	cbs.add("--msl-raw-buffer-tese-input", [&args](CLIParser &) { args.msl_raw_buffer_tese_input = true; });
 	cbs.add("--msl-multi-patch-workgroup", [&args](CLIParser &) { args.msl_multi_patch_workgroup = true; });
+	cbs.add("--msl-instance-relative-patch-id",
+	        [&args](CLIParser &) { args.msl_instance_relative_patch_id = true; });
 	cbs.add("--msl-vertex-for-tessellation", [&args](CLIParser &) { args.msl_vertex_for_tessellation = true; });
 	cbs.add("--msl-additional-fixed-sample-mask",
 	        [&args](CLIParser &parser) { args.msl_additional_fixed_sample_mask = parser.next_hex_uint(); });
